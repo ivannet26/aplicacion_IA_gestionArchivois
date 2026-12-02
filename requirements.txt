@@ -1,0 +1,11 @@
+# Dependencias de ejecución del backend (versiones verificadas en el entorno local).
+fastapi==0.162.0
+uvicorn[standard]==0.54.0
+pydantic==2.14.2
+pydantic-settings==2.16.2
+email-validator==2.3.0
+PyJWT==2.15.1
+cryptography==50.0.2
+supabase==2.33.0
+httpx==0.28.1
+python-dotenv==1.2.4

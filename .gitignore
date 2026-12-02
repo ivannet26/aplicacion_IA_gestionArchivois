@@ -1,0 +1,17 @@
+# Entornos virtuales
+venv/
+.venv/
+env/
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Secretos: cualquier .env en cualquier carpeta, excepto la plantilla
+.env
+.env.*
+**/.env
+!.env.example
