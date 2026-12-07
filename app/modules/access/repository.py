@@ -29,10 +29,11 @@ class SupabaseAccessRepository:
         self._client = client or get_supabase_admin()
         self._email_resolver = email_resolver
 
-    def save_access_request(self,id_berraco:str, access_request: AccessRequest) -> dict[str, Any] | None:
+    def save_access_request(self,id_request:str, access_request: AccessRequest) -> dict[str, Any] | None:
         try:
+            # id_request representa el id de la solicitud a guardar.
             data_i = InsertRequest(
-                user_id=id_berraco,
+                user_id=id_request,
                 message=access_request.message
             ).model_dump(mode="json")
             response = (
