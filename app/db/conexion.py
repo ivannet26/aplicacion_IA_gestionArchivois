@@ -14,10 +14,12 @@ from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
 import httpx
+from sqlalchemy import text
 from supabase import Client, ClientOptions, create_client
 
 from app.core.config import Settings, get_settings
 from app.core.logging import get_logger
+from app.db.sql_engine import get_sql_engine
 
 logger = get_logger("db")
 
@@ -160,6 +162,36 @@ class MemoryHealthChecker:
         )
 
 
+def _ping_sql(cfg: Settings) -> CheckResult:
+    start = time.perf_counter()
+    try:
+        engine = get_sql_engine(cfg)
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+    except Exception as exc:
+        latency = round((time.perf_counter() - start) * 1000, 1)
+        return CheckResult(
+            ok=False,
+            latency_ms=latency,
+            error=f"{type(exc).__name__}: {exc}",
+        )
+    latency = round((time.perf_counter() - start) * 1000, 1)
+    return CheckResult(ok=True, status_code=200, latency_ms=latency)
+
+
+class SqlHealthChecker:
+    """Adaptador de health check para motores SQL vía SQLAlchemy."""
+
+    async def check(self, settings: Settings | None = None) -> DatabaseHealth:
+        cfg = settings or get_settings()
+        result = await asyncio.to_thread(_ping_sql, cfg)
+        return DatabaseHealth(
+            ok=result.ok,
+            provider="sql",
+            checks={"database": result},
+        )
+
+
 async def check_database_connection(
     settings: Settings | None = None,
     *,
@@ -169,4 +201,6 @@ async def check_database_connection(
     cfg = settings or get_settings()
     if cfg.db_provider == "memory":
         return await MemoryHealthChecker().check(cfg)
+    if cfg.db_provider == "sql":
+        return await SqlHealthChecker().check(cfg)
     return await SupabaseHealthChecker(transport=transport).check(cfg)

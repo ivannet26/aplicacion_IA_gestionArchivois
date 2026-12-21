@@ -7,6 +7,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends
 
+from app.core.config import Settings, get_settings
 from app.core.container import get_user_admin_service as build_user_admin_service
 from app.core.dependencies import ActiveUserDep
 from app.modules.users.schemas import (
@@ -23,8 +24,10 @@ from app.modules.users.service import UserAdminService
 router = APIRouter(prefix="/admin", tags=["admin"])
 
 
-def get_user_admin_service() -> UserAdminService:
-    return build_user_admin_service()
+def get_user_admin_service(
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> UserAdminService:
+    return build_user_admin_service(settings)
 
 
 UserAdminServiceDep = Annotated[UserAdminService, Depends(get_user_admin_service)]

@@ -105,3 +105,45 @@ def test_rejects_invalid_ai_encryption_key(monkeypatch):
         _load(monkeypatch, AI_SECRETS_ENCRYPTION_KEY = 'clave-invalida')
 
 
+def test_loads_sql_provider_without_supabase_credentials(monkeypatch):
+    db_url = "mysql+pymysql://user:topsecret@127.0.0.1:3306/gm_db?charset=utf8mb4"
+    settings = _load(
+        monkeypatch,
+        DB_PROVIDER="sql",
+        AUTH_PROVIDER="oidc",
+        DATABASE_URL=db_url,
+        SUPABASE_URL=None,
+        SUPABASE_SECRET_KEY=None,
+    )
+    assert settings.db_provider == "sql"
+    assert settings.supabase_url is None
+    assert settings.supabase_secret_key is None
+    assert "topsecret" not in repr(settings)
+    assert "topsecret" not in str(settings.public_summary())
+    assert settings.public_summary()["database_url_set"] is True
+    assert db_url in settings.secret_values()
+
+
+def test_sql_provider_requires_valid_database_url(monkeypatch):
+    with pytest.raises(ConfigError, match="DATABASE_URL"):
+        _load(
+            monkeypatch,
+            DB_PROVIDER="sql",
+            AUTH_PROVIDER="oidc",
+            DATABASE_URL=None,
+            SUPABASE_URL=None,
+            SUPABASE_SECRET_KEY=None,
+        )
+
+    with pytest.raises(ConfigError, match="DATABASE_URL"):
+        _load(
+            monkeypatch,
+            DB_PROVIDER="sql",
+            AUTH_PROVIDER="oidc",
+            DATABASE_URL="mongodb://localhost/gm",
+            SUPABASE_URL=None,
+            SUPABASE_SECRET_KEY=None,
+        )
+
+
+

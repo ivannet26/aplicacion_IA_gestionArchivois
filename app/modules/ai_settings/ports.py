@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
@@ -69,6 +70,16 @@ class AiProvidersClientPort(Protocol):
         *,
         temperature: float = 0.2,
     ) -> ProviderChatResult: ...
+
+    def stream_chat(
+        self,
+        provider: CloudProvider,
+        model_id: str,
+        api_key: str,
+        messages: list[ChatMessageSchema],
+        *,
+        temperature: float = 0.2,
+    ) -> AsyncIterator[str]: ...
 
     async def transcribe_audio(
         self,

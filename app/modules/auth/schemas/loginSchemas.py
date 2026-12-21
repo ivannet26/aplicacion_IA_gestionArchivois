@@ -7,9 +7,10 @@ import binascii
 import re
 from datetime import datetime
 from enum import Enum
+from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, EmailStr, Field, field_validator
 
 
 class ProfileStatus(str, Enum):
@@ -64,3 +65,50 @@ class ActiveSessionResponse(BaseModel):
 
     authenticated: bool = True
     user: CurrentUserResponse
+
+
+class RegisterRequest(BaseModel):
+    email: EmailStr
+    password: str = Field(..., min_length=8, max_length=128)
+    full_name: str = Field(..., min_length=2, max_length=160)
+
+    @field_validator("full_name")
+    @classmethod
+    def _clean_full_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) < 2:
+            raise ValueError("El nombre completo debe tener al menos 2 caracteres.")
+        return cleaned
+
+
+class LoginRequest(BaseModel):
+    email: EmailStr
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+class RefreshTokenRequest(BaseModel):
+    refresh_token: str = Field(..., min_length=16, max_length=512)
+
+
+class LogoutRequest(BaseModel):
+    refresh_token: str | None = Field(default=None, max_length=512)
+
+
+class RecoverPasswordRequest(BaseModel):
+    email: EmailStr
+
+
+class AuthTokenUser(BaseModel):
+    id: UUID
+    email: str
+
+
+class AuthSessionResponse(BaseModel):
+    """Sesión JWT nativa emitida por FastAPI en modo AUTH_PROVIDER=local."""
+
+    access_token: str
+    refresh_token: str
+    token_type: Literal["bearer"] = "bearer"
+    expires_at: int
+    user: AuthTokenUser
+    profile: CurrentUserResponse

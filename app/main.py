@@ -18,6 +18,7 @@ from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging, get_logger
 from app.core.middleware import REQUEST_ID_HEADER, RequestContextMiddleware
 from app.db.conexion import check_database_connection
+from app.db.sql_engine import dispose_sql_engine
 from app.modules.auth.login import router as auth_router
 from app.modules.health.router import router as health_router
 from app.modules.access.access import router as access_router
@@ -43,6 +44,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 # No detenemos el arranque: /health/ready reportará el estado degradado.
                 logger.error("Motor de persistencia (%s) no disponible o mal configurado: %s", settings.db_provider, failed)
         yield
+        if settings.db_provider == "sql":
+            dispose_sql_engine()
         logger.info("Deteniendo %s", settings.app_name)
 
     app = FastAPI(

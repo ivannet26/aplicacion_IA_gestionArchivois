@@ -670,3 +670,67 @@ def test_ai_tts_preserves_upstream_429_technical_details(settings):
         assert "RESOURCE_EXHAUSTED" in err["message"]
         assert "limit: 0" in err["message"]
 
+
+def test_ai_chat_stream_emits_sse_meta_deltas_and_done(settings):
+    reset_fallback_state()
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if "streamGenerateContent" in str(req.url):
+            sse_body = (
+                'data: {"candidates":[{"content":{"parts":[{"text":"Hola ingeniero, "}]}}]}\n\n'
+                'data: {"candidates":[{"content":{"parts":[{"text":"listo para revisar el expediente."}]}}]}\n\n'
+            )
+            return httpx.Response(
+                200,
+                content=sse_body.encode("utf-8"),
+                headers={"content-type": "text/event-stream"},
+            )
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(handler)
+    catalog = [
+        {
+            "id": "cloud-gemini-3.8-flash",
+            "provider": "gemini",
+            "modelId": "gemini-3.8-flash",
+            "displayName": "Gemini 3.8 Flash",
+            "contextWindowLabel": "1M tokens",
+            "supportsVision": True,
+            "enabledForUsers": True,
+            "capability": "llm",
+        }
+    ]
+
+    with _client_for_user(settings, is_super_admin=True, transport=transport) as admin_client:
+        save_resp = admin_client.put(
+            "/ai/settings",
+            json={
+                "apiProvider": "gemini",
+                "apiModel": "gemini-3.8-flash",
+                "apiEndpoint": "http://127.0.0.1:8000/ai",
+                "autoFallbackToLocalOnQuota": True,
+                "apiKey": "AIzaValidStreamKey123",
+                "cloudCatalog": catalog,
+            },
+        )
+        assert save_resp.status_code == 200
+
+    with _client_for_user(settings, is_super_admin=False, transport=transport) as user_client:
+        resp = user_client.post(
+            "/ai/chat/stream",
+            json={"messages": [{"role": "user", "content": "Hola"}]},
+        )
+        assert resp.status_code == 200
+        assert "text/event-stream" in resp.headers["content-type"]
+        lines = [line for line in resp.text.splitlines() if line.startswith("data: ")]
+        import json
+
+        events = [json.loads(line[6:]) for line in lines]
+        assert events[0]["type"] == "meta"
+        assert events[0]["provider"] == "gemini"
+        assert events[0]["modelId"] == "gemini-3.8-flash"
+        deltas = [e["text"] for e in events if e["type"] == "delta"]
+        assert "".join(deltas) == "Hola ingeniero, listo para revisar el expediente."
+        assert events[-1]["type"] == "done"
+
+

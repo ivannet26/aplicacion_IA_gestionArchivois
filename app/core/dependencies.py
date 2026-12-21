@@ -7,6 +7,7 @@ from typing import Annotated
 from fastapi import Depends
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from app.core.config import Settings, get_settings
 from app.core.container import get_auth_repository as build_auth_repository
 from app.core.exceptions import UnauthorizedError
 from app.core.security import TokenVerifierPort, VerifiedTokenClaims, get_jwt_verifier
@@ -17,14 +18,17 @@ from app.modules.auth.service import AuthService
 _bearer_scheme = HTTPBearer(auto_error=False)
 
 
-def get_auth_repository() -> AuthRepositoryPort:
-    return build_auth_repository()
+def get_auth_repository(
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> AuthRepositoryPort:
+    return build_auth_repository(settings)
 
 
 def get_auth_service(
     repo: Annotated[AuthRepositoryPort, Depends(get_auth_repository)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> AuthService:
-    return AuthService(repo)
+    return AuthService(repo, settings=settings)
 
 
 async def get_verified_claims(

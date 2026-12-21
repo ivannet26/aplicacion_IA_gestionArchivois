@@ -14,6 +14,7 @@ from app.core.security import TokenVerifierPort, build_jwt_verifier, get_jwt_ver
 from app.modules.access.ports import AccessRepositoryPort
 from app.modules.access.repository import SupabaseAccessRepository
 from app.modules.access.service import AccessService
+from app.modules.access.sql_repository import SqlAccessRepository
 from app.modules.ai_settings.ports import (
     AiProvidersClientPort,
     AiSettingsRepositoryPort,
@@ -24,12 +25,15 @@ from app.modules.ai_settings.repository import (
     SupabaseAiSettingsRepository,
 )
 from app.modules.ai_settings.service import AiSettingsService
+from app.modules.ai_settings.sql_repository import SqlAiSettingsRepository
 from app.modules.auth.ports import AuthRepositoryPort
 from app.modules.auth.repository import SupabaseAuthRepository
 from app.modules.auth.service import AuthService
+from app.modules.auth.sql_repository import SqlAuthRepository
 from app.modules.users.ports import UserAdminRepositoryPort
 from app.modules.users.repository import SupabaseUserAdminRepository
 from app.modules.users.service import UserAdminService
+from app.modules.users.sql_repository import SqlUserAdminRepository
 
 
 def _unsupported_provider_error(module_name: str, provider: str) -> ServiceUnavailableError:
@@ -47,6 +51,8 @@ def get_token_verifier(settings: Settings | None = None) -> TokenVerifierPort:
 
 def get_auth_repository(settings: Settings | None = None) -> AuthRepositoryPort:
     cfg = settings or get_settings()
+    if cfg.db_provider == "sql":
+        return SqlAuthRepository()
     if cfg.db_provider == "supabase":
         return SupabaseAuthRepository()
     raise _unsupported_provider_error("auth", cfg.db_provider)
@@ -54,6 +60,8 @@ def get_auth_repository(settings: Settings | None = None) -> AuthRepositoryPort:
 
 def get_user_admin_repository(settings: Settings | None = None) -> UserAdminRepositoryPort:
     cfg = settings or get_settings()
+    if cfg.db_provider == "sql":
+        return SqlUserAdminRepository()
     if cfg.db_provider == "supabase":
         return SupabaseUserAdminRepository()
     raise _unsupported_provider_error("users", cfg.db_provider)
@@ -61,6 +69,8 @@ def get_user_admin_repository(settings: Settings | None = None) -> UserAdminRepo
 
 def get_access_repository(settings: Settings | None = None) -> AccessRepositoryPort:
     cfg = settings or get_settings()
+    if cfg.db_provider == "sql":
+        return SqlAccessRepository()
     if cfg.db_provider == "supabase":
         return SupabaseAccessRepository()
     raise _unsupported_provider_error("access", cfg.db_provider)
@@ -70,6 +80,8 @@ def get_ai_settings_repository(settings: Settings | None = None) -> AiSettingsRe
     cfg = settings or get_settings()
     if cfg.db_provider == "memory":
         return InMemoryAiSettingsRepository()
+    if cfg.db_provider == "sql":
+        return SqlAiSettingsRepository()
     if cfg.db_provider == "supabase":
         return SupabaseAiSettingsRepository()
     raise _unsupported_provider_error("ai_settings", cfg.db_provider)

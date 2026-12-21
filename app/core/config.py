@@ -13,11 +13,11 @@ from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlparse
 from cryptography.fernet import Fernet
-from pydantic import AliasChoices, Field, SecretStr, ValidationError, field_validator
+from pydantic import AliasChoices, Field, SecretStr, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
-DbProvider = Literal["supabase", "memory"]
-AuthProvider = Literal["supabase", "oidc"]
+DbProvider = Literal["supabase", "memory", "sql"]
+AuthProvider = Literal["supabase", "oidc", "local"]
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 ENV_FILE = BACKEND_DIR / ".env"
@@ -64,15 +64,37 @@ class Settings(BaseSettings):
     auth_audience: str = "authenticated"
 
     # --- Supabase ---
-    supabase_url: str
+    supabase_url: str | None = None
     # Clave secreta (sb_secret o service_role legacy). SOLO backend.
     # Se acepta SUPABASE_KEY por compatibilidad con la configuración anterior.
-    supabase_secret_key: SecretStr = Field(
-        validation_alias=AliasChoices("SUPABASE_SECRET_KEY", "SUPABASE_KEY")
+    supabase_secret_key: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("SUPABASE_SECRET_KEY", "SUPABASE_KEY"),
     )
     supabase_publishable_key: str | None = None
     supabase_timeout_seconds: float = 10.0
     supabase_check_on_startup: bool = True
+
+    # Configuracion estandar para el SQL 
+    database_url: SecretStr | None = None
+    sql_echo: bool = False
+    sql_pool_size: int = 5
+    sql_max_overflow: int = 10
+
+    # --- Local JWT Auth ---
+    jwt_secret_key: SecretStr | None = None
+    jwt_access_token_minutes: int = 30
+    jwt_refresh_token_days: int = 14
+
+
+    # Configuraciones de drive, informacion que se manejara en el apartado de configuracion por parte del drive :v
+    google_drive_client_id: str | None  =  None
+    google_drive_client_secret: SecretStr | None = None
+    google_drive_redirect_uri: str  = "http://127.0.0.1:8000/drive/oauth/callback" 
+    google_drive_token_encryption_key: SecretStr | None = None
+    google_drive_timeout_seconds: float = 15.0
+
+
 
     # ------------------------------------------------------------------ #
     @field_validator("log_level")
@@ -99,7 +121,9 @@ class Settings(BaseSettings):
 
     @field_validator("supabase_url")
     @classmethod
-    def _validate_supabase_url(cls, value: str) -> str:
+    def _validate_supabase_url(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
         url = value.strip()
         if url.startswith(("postgres://", "postgresql://")):
             raise ValueError(
@@ -119,12 +143,42 @@ class Settings(BaseSettings):
             )
         return f"{parsed.scheme}://{parsed.netloc}"
 
+    @field_validator("google_drive_redirect_uri")
+    @classmethod
+    def validate_drive_redirect_uri(cls, value: str ) -> str:
+        
+        url = value.strip()
+        if not url:
+            raise ValueError(
+                "La URL GOOGLE_DRIVE_REDIRECT no puede estar vacia."    )
+        parsed = urlparse(url)
+
+
+    # el NOT en el if atrapa vacios y None asi que es mejor en verificaciones que alguna comparacion
+        if not parsed.hostname:
+            raise ValueError(
+                "URI sin hostname"
+            )
+
+    #parsed no es un String, es un objeto 'ParseResult' lo que se tiene que devolver es el url, 
+    # MENSAJES PARA ERICK :v
+        if parsed.scheme == "http" and parsed.hostname in {"localhost", "127.0.0.1"}:
+            return url
+        if parsed.scheme == "https":
+            return url
+        raise ValueError(
+            "GOOGLE_DRIVE_REDIRECT_URI debe usar https:// (o http:// solo en localhost o 127.###, por temas de seguridad)"
+        )
+        
+
     @field_validator("supabase_secret_key")
     @classmethod
-    def _validate_secret_key(cls, value: SecretStr) -> SecretStr:
+    def _validate_secret_key(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None:
+            return None
         key = value.get_secret_value().strip()
         if not key:
-            raise ValueError("SUPABASE_SECRET_KEY está vacía")
+            return None
         if key.startswith("sb_publishable_"):
             raise ValueError(
                 "SUPABASE_SECRET_KEY contiene una clave publicable; "
@@ -146,6 +200,24 @@ class Settings(BaseSettings):
             )
         return value.strip()
 
+      # validador del token de google drive
+    @field_validator("google_drive_token_encryption_key")
+    @classmethod
+    def _validate_drive_encryption_key(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None: 
+            return None
+        cleaned = value.get_secret_value().strip()
+        if not cleaned:
+            return None
+        # verifica que sea clave Fernet
+        try:
+            Fernet(cleaned.encode("utf-8"))
+        except (ValueError, TypeError):
+            raise ValueError(
+                "DRIVE KEY ENCRYPTION error, debe ser una clave Fernet valida"
+            ) from None
+        return SecretStr(cleaned)
+    
     @field_validator("ai_secrets_encryption_key")
     @classmethod
     def _validate_ai_encryption_key(cls, value: SecretStr |  None) -> SecretStr | None:
@@ -163,10 +235,44 @@ class Settings(BaseSettings):
             ) from None
         return SecretStr(cleaned)
 
+    @model_validator(mode="after")
+    def _validate_provider_requirements(self) -> Settings:
+        errors: list[str] = []
+        if self.db_provider == "supabase" or self.auth_provider == "supabase":
+            if not self.supabase_url:
+                errors.append("SUPABASE_URL: variable obligatoria no definida")
+            if self.supabase_secret_key is None:
+                errors.append("SUPABASE_SECRET_KEY: variable obligatoria no definida")
 
+        if self.db_provider == "sql":
+            raw_url = (
+                self.database_url.get_secret_value().strip()
+                if self.database_url is not None
+                else ""
+            )
+            if not raw_url:
+                errors.append("DATABASE_URL: variable obligatoria no definida cuando DB_PROVIDER=sql")
+            else:
+                scheme_root = urlparse(raw_url).scheme.split("+", 1)[0].lower()
+                if scheme_root not in {"sqlite", "mysql", "mssql", "postgresql"}:
+                    errors.append(
+                        "DATABASE_URL: esquema SQL no soportado (usa sqlite, mysql, mssql o postgresql)"
+                    )
 
+        if self.auth_provider == "local":
+            raw_jwt = (
+                self.jwt_secret_key.get_secret_value().strip()
+                if self.jwt_secret_key is not None
+                else ""
+            )
+            if len(raw_jwt) < 32:
+                errors.append(
+                    "JWT_SECRET_KEY: variable obligatoria de al menos 32 caracteres cuando AUTH_PROVIDER=local"
+                )
 
-
+        if errors:
+            raise ValueError("\n".join(errors))
+        return self
 
     # ------------------------------------------------------------------ #
     @property
@@ -177,6 +283,8 @@ class Settings(BaseSettings):
     def resolved_auth_issuer_url(self) -> str:
         if self.auth_issuer_url and self.auth_issuer_url.strip():
             return self.auth_issuer_url.strip().rstrip("/")
+        if not self.supabase_url:
+            raise ConfigError("Falta AUTH_ISSUER_URL o SUPABASE_URL para resolver el emisor de autenticación.")
         return f"{self.supabase_url}/auth/v1"
 
     @property
@@ -187,15 +295,28 @@ class Settings(BaseSettings):
 
     def secret_values(self) -> list[str]:
         """Valores que nunca deben aparecer en logs ni respuestas."""
-        # :v 
-        values = [self.supabase_secret_key.get_secret_value()]
+        """Aqui agregas los 'valores' o textos que el programa a de ignorar, extrayendo su valor desde el
+        secret values <- mensaje para ERICK """
+        values: list[str] = []
+        if self.supabase_secret_key is not None:
+            values.append(self.supabase_secret_key.get_secret_value())
         if self.ai_secrets_encryption_key is not None:
             values.append(self.ai_secrets_encryption_key.get_secret_value())
+        if self.database_url is not None:
+            values.append(self.database_url.get_secret_value())
+        if self.jwt_secret_key is not None:
+            values.append(self.jwt_secret_key.get_secret_value())
+        if self.google_drive_client_secret is not None:
+            values.append(self.google_drive_client_secret.get_secret_value())
+        if self.google_drive_token_encryption_key is not None:
+            values.append(self.google_drive_token_encryption_key.get_secret_value())
         return values
 
-
     def public_summary(self) -> dict[str, object]:
-        """Resumen seguro para logs de arranque."""
+        """Resumen seguro para logs de arranque.
+           
+        """
+
         return {
             "app_env": self.app_env.value,
             "app_version": self.app_version,
@@ -203,8 +324,12 @@ class Settings(BaseSettings):
             "cors_origins": self.cors_origins,
             "db_provider": self.db_provider,
             "auth_provider": self.auth_provider,
+            "database_url_set": self.database_url is not None,
             "supabase_url": self.supabase_url,
             "supabase_publishable_key_set": self.supabase_publishable_key is not None,
+            "google_drive_configured":bool(self.google_drive_client_id and self.google_drive_client_secret is not None)  #google verificar,
+            # como si hay credenciales, bota true que es ok <- mensaje para erick 
+
         }
 
 
@@ -213,10 +338,13 @@ def _format_validation_error(error: ValidationError) -> str:
     for item in error.errors():
         location = item.get("loc") or ()
         field = str(location[0]).upper() if location else "?"
-        if item.get("type") == "missing":
+        message = str(item.get("msg", "valor inválido")).removeprefix("Value error, ")
+        if not location:
+            for line in message.splitlines():
+                lines.append(f"  - {line}")
+        elif item.get("type") == "missing":
             lines.append(f"  - {field}: variable obligatoria no definida")
         else:
-            message = str(item.get("msg", "valor inválido")).removeprefix("Value error, ")
             lines.append(f"  - {field}: {message}")
     return "\n".join(lines)
 
@@ -239,3 +367,4 @@ def get_settings() -> Settings:
 
 
 
+                                                                                                                               

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 import time
 from typing import Any
 
@@ -357,17 +358,15 @@ class AiSettingsService:
             models=annotated_models,
         )
 
-    # POST /ai/chat -> puente seguro para que cualquier empleado activo chatee con Capri Cloud
-    async def chat(
+    def _resolve_chat_target(
         self,
         current_user: CurrentUserResponse,
         payload: AiChatRequest,
-    ) -> AiChatResponse:
+    ) -> tuple[CloudProvider, str, str]:
         is_admin = "super_admin" in current_user.roles
         data = self._repository.get_settings_data()
         model_rows = data["models"]
 
-        # Si el cliente pidio un modelo especifico, chequeamos que exista y que tenga permiso de usarlo
         if payload.model_id:
             target = payload.model_id.strip()
             selected = next(
@@ -392,7 +391,6 @@ class AiSettingsService:
             provider: CloudProvider = selected["provider_key"]
             model_id = str(selected["model_id"])
         else:
-            # Si no pidio ninguno en particular, usamos el modelo global activo
             provider, model_id = self._resolve_active_model(data["settings"], model_rows)
 
         secret = self._find_provider_secret(data["providers"], provider)
@@ -401,6 +399,15 @@ class AiSettingsService:
                 f"No hay API Key configurada para {provider.upper()}.",
                 code="provider_api_key_missing",
             )
+        return provider, model_id, secret
+
+    # POST /ai/chat -> puente seguro para que cualquier empleado activo chatee con Capri Cloud
+    async def chat(
+        self,
+        current_user: CurrentUserResponse,
+        payload: AiChatRequest,
+    ) -> AiChatResponse:
+        provider, model_id, secret = self._resolve_chat_target(current_user, payload)
 
         try:
             result = await self._providers_client.generate_chat(
@@ -411,7 +418,6 @@ class AiSettingsService:
                 temperature=payload.temperature,
             )
         except AppError as exc:
-            # Si nos quedamos sin cuota o la llave murio en pleno chat, actualizamos el badge en DB
             if exc.code == "cloud_quota_exceeded":
                 self._repository.update_provider_verification(provider, "quota_exceeded")
             elif exc.code == "provider_auth_invalid":
@@ -424,6 +430,33 @@ class AiSettingsService:
             model_id=model_id,
             latency_ms=result.latency_ms,
         )
+
+    # POST /ai/chat/stream -> streaming SSE para respuesta progresiva y baja latencia de voz
+    def stream_chat(
+        self,
+        current_user: CurrentUserResponse,
+        payload: AiChatRequest,
+    ) -> tuple[CloudProvider, str, AsyncIterator[str]]:
+        provider, model_id, secret = self._resolve_chat_target(current_user, payload)
+
+        async def _iterate_deltas() -> AsyncIterator[str]:
+            try:
+                async for delta in self._providers_client.stream_chat(
+                    provider,
+                    model_id,
+                    secret,
+                    payload.messages,
+                    temperature=payload.temperature,
+                ):
+                    yield delta
+            except AppError as exc:
+                if exc.code == "cloud_quota_exceeded":
+                    self._repository.update_provider_verification(provider, "quota_exceeded")
+                elif exc.code == "provider_auth_invalid":
+                    self._repository.update_provider_verification(provider, "invalid")
+                raise
+
+        return provider, model_id, _iterate_deltas()
 
     def _resolve_voice_provider_and_model(
         self,

@@ -5,8 +5,10 @@
 
 from __future__ import annotations
 import base64
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 import io
+import json
 import re
 import time
 import wave
@@ -443,22 +445,23 @@ class AiProvidersClient:
             message=f"{len(models)} modelos detectados en {provider.upper()}.",
         )
 
-    async def generate_chat(
+    def _build_chat_request(
         self,
         provider: CloudProvider,
         model_id: str,
         api_key: str,
         messages: list[ChatMessageSchema],
         *,
-        temperature: float = 0.3,
-    ) -> ProviderChatResult:
-        """Ejecuta una llamada de chat real contra Gemini, OpenAI o Anthropic."""
+        temperature: float,
+        stream: bool,
+    ) -> tuple[str, str, dict[str, str], dict[str, Any]]:
         clean_id = model_id.strip().removeprefix("models/")
         headers = {**self._auth_headers(provider, api_key), "Content-Type": "application/json"}
         system_parts = [m.content for m in messages if m.role == "system"]
         conversation = [m for m in messages if m.role != "system"]
         if provider == "gemini":
-            url = f"{_GEMINI_BASE_URL}/models/{clean_id}:generateContent"
+            endpoint = "streamGenerateContent?alt=sse" if stream else "generateContent"
+            url = f"{_GEMINI_BASE_URL}/models/{clean_id}:{endpoint}"
             body: dict[str, Any] = {
                 "contents": [
                     {
@@ -478,6 +481,8 @@ class AiProvidersClient:
                 "messages": [{"role": m.role, "content": m.content} for m in messages],
                 "temperature": temperature,
             }
+            if stream:
+                body["stream"] = True
         else:
             url = f"{_ANTHROPIC_BASE_URL}/messages"
             body = {
@@ -488,6 +493,28 @@ class AiProvidersClient:
             }
             if system_parts:
                 body["system"] = "\n\n".join(system_parts)
+            if stream:
+                body["stream"] = True
+        return clean_id, url, headers, body
+
+    async def generate_chat(
+        self,
+        provider: CloudProvider,
+        model_id: str,
+        api_key: str,
+        messages: list[ChatMessageSchema],
+        *,
+        temperature: float = 0.3,
+    ) -> ProviderChatResult:
+        """Ejecuta una llamada de chat real contra Gemini, OpenAI o Anthropic."""
+        clean_id, url, headers, body = self._build_chat_request(
+            provider,
+            model_id,
+            api_key,
+            messages,
+            temperature=temperature,
+            stream=False,
+        )
         start = time.perf_counter()
         try:
             async with httpx.AsyncClient(timeout=45.0, transport=self._transport) as client:
@@ -513,6 +540,89 @@ class AiProvidersClient:
             ) from exc
         reply = self._extract_chat_reply(provider, data)
         return ProviderChatResult(reply=reply, latency_ms=latency)
+
+    async def stream_chat(
+        self,
+        provider: CloudProvider,
+        model_id: str,
+        api_key: str,
+        messages: list[ChatMessageSchema],
+        *,
+        temperature: float = 0.3,
+    ) -> AsyncIterator[str]:
+        """Transmite fragmentos de texto en vivo vía SSE desde Gemini, OpenAI o Anthropic."""
+        clean_id, url, headers, body = self._build_chat_request(
+            provider,
+            model_id,
+            api_key,
+            messages,
+            temperature=temperature,
+            stream=True,
+        )
+        try:
+            async with httpx.AsyncClient(timeout=60.0, transport=self._transport) as client:
+                async with client.stream("POST", url, headers=headers, json=body) as response:
+                    if response.status_code != 200:
+                        await response.aread()
+                        self._raise_for_upstream_status(provider, clean_id, response)
+
+                    async for raw_line in response.aiter_lines():
+                        line = raw_line.strip()
+                        if not line or not line.startswith("data:"):
+                            continue
+                        payload_str = line[5:].strip()
+                        if not payload_str or payload_str == "[DONE]":
+                            continue
+                        try:
+                            chunk_data = json.loads(payload_str)
+                        except ValueError:
+                            continue
+                        if not isinstance(chunk_data, dict):
+                            continue
+
+                        delta = ""
+                        if provider == "gemini":
+                            candidates = chunk_data.get("candidates") or []
+                            parts = (
+                                (candidates[0].get("content") or {}).get("parts") or []
+                                if candidates
+                                else []
+                            )
+                            delta = "".join(
+                                str(p.get("text") or "")
+                                for p in parts
+                                if isinstance(p, dict)
+                            )
+                        elif provider == "openai":
+                            choices = chunk_data.get("choices") or []
+                            delta_obj = (
+                                choices[0].get("delta") or {}
+                                if choices and isinstance(choices[0], dict)
+                                else {}
+                            )
+                            raw_delta = delta_obj.get("content")
+                            delta = raw_delta if isinstance(raw_delta, str) else ""
+                        else:
+                            if chunk_data.get("type") == "content_block_delta":
+                                delta_obj = chunk_data.get("delta") or {}
+                                if isinstance(delta_obj, dict) and delta_obj.get("type") == "text_delta":
+                                    raw_delta = delta_obj.get("text")
+                                    delta = raw_delta if isinstance(raw_delta, str) else ""
+
+                        if delta:
+                            yield delta
+        except AppError:
+            raise
+        except httpx.TimeoutException as exc:
+            raise ServiceUnavailableError(
+                f"El proveedor {provider.upper()} tardó demasiado en transmitir (timeout=60s, model='{clean_id}', {type(exc).__name__}: {exc}).",
+                code="provider_timeout",
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise ServiceUnavailableError(
+                f"Error de red durante streaming con {provider.upper()} (model='{clean_id}', {type(exc).__name__}: {exc}).",
+                code="provider_network_error",
+            ) from exc
 
     @staticmethod
     def _extract_upstream_error_message(response: httpx.Response) -> str | None:

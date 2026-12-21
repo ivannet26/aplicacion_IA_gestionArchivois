@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+import json
+import time
 from typing import Annotated
 
 from fastapi import APIRouter, Depends
+from fastapi.responses import StreamingResponse
 
+from app.core.config import Settings, get_settings
 from app.core.container import get_ai_settings_service as build_ai_settings_service
 from app.core.dependencies import ActiveUserDep
+from app.core.exceptions import AppError
 from app.modules.ai_settings.schemas import (
     AiChatRequest,
     AiChatResponse,
@@ -28,8 +34,10 @@ router = APIRouter(prefix="/ai", tags=["ai"])
 
 
 # Fabrica del servicio delegada al Composition Root (container.py) y sobre-escribible en pytest
-def get_ai_settings_service() -> AiSettingsService:
-    return build_ai_settings_service()
+def get_ai_settings_service(
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> AiSettingsService:
+    return build_ai_settings_service(settings)
 
 
 AiSettingsServiceDep = Annotated[AiSettingsService, Depends(get_ai_settings_service)]
@@ -86,6 +94,37 @@ async def send_ai_chat_message(
     service: AiSettingsServiceDep,
 ) -> AiChatResponse:
     return await service.chat(current_user, payload)
+
+
+@router.post("/chat/stream")
+async def stream_ai_chat_message(
+    payload: AiChatRequest,
+    current_user: ActiveUserDep,
+    service: AiSettingsServiceDep,
+) -> StreamingResponse:
+    provider, model_id, delta_stream = service.stream_chat(current_user, payload)
+
+    async def _sse_events() -> AsyncIterator[str]:
+        started = time.perf_counter()
+        yield f"data: {json.dumps({'type': 'meta', 'provider': provider, 'modelId': model_id})}\n\n"
+        try:
+            async for delta in delta_stream:
+                yield f"data: {json.dumps({'type': 'delta', 'text': delta})}\n\n"
+            latency_ms = round((time.perf_counter() - started) * 1000, 1)
+            yield f"data: {json.dumps({'type': 'done', 'latencyMs': latency_ms})}\n\n"
+        except AppError as exc:
+            yield f"data: {json.dumps({'type': 'error', 'code': exc.code, 'message': exc.message})}\n\n"
+        except Exception as exc:
+            yield f"data: {json.dumps({'type': 'error', 'code': 'stream_error', 'message': f'{type(exc).__name__}: {exc}'})}\n\n"
+
+    return StreamingResponse(
+        _sse_events(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 # Transcribe audio del micrófono a texto en español con glosario de ingeniería (STT)

@@ -9,17 +9,91 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, status
 
+from app.core.config import Settings, get_settings
 from app.core.dependencies import ActiveUserDep, CurrentUserDep, get_auth_service
+from app.core.exceptions import AppError
 from app.modules.auth.schemas.loginSchemas import (
     ActiveSessionResponse,
+    AuthSessionResponse,
     CurrentUserResponse,
+    LoginRequest,
+    LogoutRequest,
     ProfileAvatarUpdateRequest,
+    RecoverPasswordRequest,
+    RefreshTokenRequest,
+    RegisterRequest,
 )
 from app.modules.auth.service import AuthService
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+@router.post(
+    "/register",
+    response_model=AuthSessionResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Registrar una nueva cuenta corporativa en autenticación local",
+)
+async def register(
+    body: RegisterRequest,
+    service: Annotated[AuthService, Depends(get_auth_service)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> AuthSessionResponse:
+    return service.register_local_user(body, settings=settings)
+
+
+@router.post(
+    "/login",
+    response_model=AuthSessionResponse,
+    summary="Iniciar sesión con correo y contraseña en autenticación local",
+)
+async def login(
+    body: LoginRequest,
+    service: Annotated[AuthService, Depends(get_auth_service)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> AuthSessionResponse:
+    return service.login_local_user(body, settings=settings)
+
+
+@router.post(
+    "/refresh",
+    response_model=AuthSessionResponse,
+    summary="Renovar access token usando refresh token activo",
+)
+async def refresh_session(
+    body: RefreshTokenRequest,
+    service: Annotated[AuthService, Depends(get_auth_service)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> AuthSessionResponse:
+    return service.refresh_local_session(body.refresh_token, settings=settings)
+
+
+@router.post(
+    "/logout",
+    summary="Cerrar sesión revocando el refresh token activo",
+)
+async def logout(
+    body: LogoutRequest,
+    service: Annotated[AuthService, Depends(get_auth_service)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> dict[str, bool]:
+    service.logout_local_session(body.refresh_token, settings=settings)
+    return {"revoked": True}
+
+
+@router.post(
+    "/recover",
+    summary="Recuperación de contraseña administrada localmente",
+)
+async def recover_password(_body: RecoverPasswordRequest) -> None:
+    raise AppError(
+        "El restablecimiento automático por correo no está configurado en modo SQL local. "
+        "Solicita al administrador de GM Ingenieros el cambio de contraseña.",
+        code="password_recovery_admin_managed",
+        status_code=status.HTTP_501_NOT_IMPLEMENTED,
+    )
 
 
 @router.get(

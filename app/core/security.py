@@ -13,6 +13,10 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
+import secrets
 import time
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
@@ -22,7 +26,7 @@ import httpx
 import jwt
 from jwt import PyJWKSet
 
-from app.core.config import Settings, get_settings
+from app.core.config import ConfigError, Settings, get_settings
 from app.core.exceptions import ServiceUnavailableError, UnauthorizedError
 from app.core.logging import get_logger
 
@@ -30,6 +34,59 @@ logger = get_logger("security")
 
 _JWKS_CACHE_TTL_SECONDS = 3600.0
 _DEFAULT_ALGORITHMS = ("ES256", "RS256")
+_SCRYPT_N = 16384
+_SCRYPT_R = 8
+_SCRYPT_P = 1
+_SCRYPT_DKLEN = 32
+_LOCAL_JWT_ISSUER = "gm-ingenieros-api"
+_LOCAL_JWT_ALGORITHM = "HS256"
+
+
+def hash_password(password: str) -> str:
+    """Genera un hash seguro usando scrypt con salt aleatorio de 16 bytes."""
+    salt = secrets.token_bytes(16)
+    derived = hashlib.scrypt(
+        password.encode("utf-8"),
+        salt=salt,
+        n=_SCRYPT_N,
+        r=_SCRYPT_R,
+        p=_SCRYPT_P,
+        dklen=_SCRYPT_DKLEN,
+    )
+    salt_b64 = base64.b64encode(salt).decode("ascii")
+    dk_b64 = base64.b64encode(derived).decode("ascii")
+    return f"scrypt${_SCRYPT_N}${_SCRYPT_R}${_SCRYPT_P}${salt_b64}${dk_b64}"
+
+
+def verify_password(password: str, stored_hash: str) -> bool:
+    """Verifica una contraseña en texto plano contra un hash scrypt almacenado."""
+    try:
+        scheme, n_str, r_str, p_str, salt_b64, expected_b64 = stored_hash.split("$", 5)
+        if scheme != "scrypt":
+            return False
+        salt = base64.b64decode(salt_b64.encode("ascii"), validate=True)
+        expected = base64.b64decode(expected_b64.encode("ascii"), validate=True)
+        derived = hashlib.scrypt(
+            password.encode("utf-8"),
+            salt=salt,
+            n=int(n_str),
+            r=int(r_str),
+            p=int(p_str),
+            dklen=len(expected),
+        )
+        return hmac.compare_digest(derived, expected)
+    except Exception:
+        return False
+
+
+def generate_refresh_token() -> str:
+    """Genera un token opaco aleatorio de alta entropía para refresco de sesión."""
+    return secrets.token_urlsafe(48)
+
+
+def hash_refresh_token(raw_token: str) -> str:
+    """Calcula el digest SHA-256 hexadecimal para almacenar tokens de refresco."""
+    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -224,11 +281,105 @@ class SupabaseJWTVerifier(OidcJwksTokenVerifier):
         )
 
 
+class LocalJwtTokenVerifier:
+    """Emisor y verificador JWT simétrico (HS256) para autenticación local SQL."""
+
+    def __init__(self, settings: Settings) -> None:
+        secret = (
+            settings.jwt_secret_key.get_secret_value().strip()
+            if settings.jwt_secret_key is not None
+            else ""
+        )
+        if len(secret) < 32:
+            raise ConfigError(
+                "JWT_SECRET_KEY debe tener al menos 32 caracteres cuando AUTH_PROVIDER=local."
+            )
+        self._secret = secret
+        self._audience = settings.auth_audience
+        self._issuer = _LOCAL_JWT_ISSUER
+        self._access_ttl_seconds = max(60, int(settings.jwt_access_token_minutes) * 60)
+
+    def create_access_token(
+        self,
+        *,
+        user_id: UUID | str,
+        email: str,
+        full_name: str,
+        expires_minutes: int | None = None,
+    ) -> tuple[str, int]:
+        now = int(time.time())
+        ttl = (
+            max(60, int(expires_minutes) * 60)
+            if expires_minutes is not None
+            else self._access_ttl_seconds
+        )
+        expires_at = now + ttl
+        payload = {
+            "sub": str(user_id),
+            "email": email,
+            "name": full_name,
+            "type": "access",
+            "iss": self._issuer,
+            "aud": self._audience,
+            "iat": now,
+            "exp": expires_at,
+        }
+        token = jwt.encode(payload, self._secret, algorithm=_LOCAL_JWT_ALGORITHM)
+        return token, expires_at
+
+    async def verify_access_token(self, token: str) -> VerifiedTokenClaims:
+        if not token or not token.strip():
+            raise UnauthorizedError("Token de autenticación vacío", code="missing_token")
+
+        cleaned = token.strip()
+        try:
+            payload: dict[str, Any] = jwt.decode(
+                cleaned,
+                key=self._secret,
+                algorithms=[_LOCAL_JWT_ALGORITHM],
+                issuer=self._issuer,
+                audience=self._audience,
+                leeway=30,
+                options={"require": ["sub", "exp", "iss", "aud"]},
+            )
+        except jwt.ExpiredSignatureError:
+            raise UnauthorizedError(
+                "Tu sesión ha expirado. Inicia sesión nuevamente.",
+                code="token_expired",
+            ) from None
+        except jwt.InvalidAudienceError:
+            raise UnauthorizedError("Audiencia del token inválida", code="invalid_token_audience") from None
+        except jwt.InvalidIssuerError:
+            raise UnauthorizedError("Emisor del token inválido", code="invalid_token_issuer") from None
+        except jwt.PyJWTError:
+            raise UnauthorizedError("Token de autenticación inválido", code="invalid_token") from None
+
+        if payload.get("type") != "access":
+            raise UnauthorizedError("Tipo de token inválido para acceso a API", code="invalid_token_type")
+
+        try:
+            user_id = UUID(str(payload["sub"]))
+        except (ValueError, KeyError):
+            raise UnauthorizedError("Identificador de usuario inválido en el token", code="invalid_token_sub") from None
+
+        email = payload.get("email") if isinstance(payload.get("email"), str) else None
+        name_hint = payload.get("name") if isinstance(payload.get("name"), str) else None
+        return VerifiedTokenClaims(
+            user_id=user_id,
+            email=email,
+            full_name_hint=name_hint.strip() if name_hint else None,
+            session_id=None,
+            raw_claims=payload,
+        )
+
+
 _verifier: TokenVerifierPort | None = None
 
 
 def build_jwt_verifier(settings: Settings) -> TokenVerifierPort:
     """Construye el verificador JWT según ``AUTH_PROVIDER`` en configuración."""
+    if settings.auth_provider == "local":
+        return LocalJwtTokenVerifier(settings)
     if settings.auth_provider == "oidc":
         return OidcJwksTokenVerifier(
             issuer_url=settings.resolved_auth_issuer_url,

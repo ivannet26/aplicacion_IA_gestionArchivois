@@ -8,6 +8,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends
 
+from app.core.config import Settings, get_settings
 from app.core.container import get_access_service as build_access_service
 from app.core.dependencies import CurrentUserDep
 from app.modules.access.service import AccessService
@@ -24,8 +25,10 @@ from app.modules.access.schemas.accessSchemas import (
 router = APIRouter(prefix="/access", tags=["access"])
 
 
-def get_access_service() -> AccessService:
-    return build_access_service()
+def get_access_service(
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> AccessService:
+    return build_access_service(settings)
 
 
 AccessServiceDep = Annotated[AccessService, Depends(get_access_service)]
