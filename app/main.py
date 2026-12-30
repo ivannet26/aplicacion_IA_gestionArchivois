@@ -23,6 +23,7 @@ from app.modules.auth.login import router as auth_router
 from app.modules.health.router import router as health_router
 from app.modules.access.access import router as access_router
 from app.modules.ai_settings.router import router as ai_router
+from app.modules.drive.router import router as drive_router
 from app.modules.users.router import router as admin_router
 
 logger = get_logger("main")
@@ -80,6 +81,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(access_router)
     app.include_router(admin_router)
     app.include_router(ai_router)
+    app.include_router(drive_router)
     @app.get("/", include_in_schema=False)
     async def root() -> dict[str, str]:
         return {"message": "API GM Ingenieros funcionando", "health": "/health"}

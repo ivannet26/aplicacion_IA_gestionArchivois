@@ -30,6 +30,10 @@ from app.modules.auth.ports import AuthRepositoryPort
 from app.modules.auth.repository import SupabaseAuthRepository
 from app.modules.auth.service import AuthService
 from app.modules.auth.sql_repository import SqlAuthRepository
+from app.modules.drive.google_client import GoogleDriveClient
+from app.modules.drive.ports import DriveRepositoryPort, GoogleDriveClientPort
+from app.modules.drive.service import DriveService
+from app.modules.drive.sql_repository import SqlDriveRepository
 from app.modules.users.ports import UserAdminRepositoryPort
 from app.modules.users.repository import SupabaseUserAdminRepository
 from app.modules.users.service import UserAdminService
@@ -107,4 +111,24 @@ def get_ai_settings_service(settings: Settings | None = None) -> AiSettingsServi
     return AiSettingsService(
         repository=get_ai_settings_repository(settings),
         providers_client=get_ai_providers_client(),
+    )
+
+
+def get_drive_repository(settings: Settings | None = None) -> DriveRepositoryPort:
+    cfg = settings or get_settings()
+    if cfg.db_provider == "sql":
+        return SqlDriveRepository()
+    raise _unsupported_provider_error("drive", cfg.db_provider)
+
+
+def get_drive_client(settings: Settings | None = None) -> GoogleDriveClientPort:
+    return GoogleDriveClient(settings or get_settings())
+
+
+def get_drive_service(settings: Settings | None = None) -> DriveService:
+    cfg = settings or get_settings()
+    return DriveService(
+        repository=get_drive_repository(cfg),
+        client=get_drive_client(cfg),
+        settings=cfg,
     )

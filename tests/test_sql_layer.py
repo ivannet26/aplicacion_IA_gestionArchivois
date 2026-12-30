@@ -88,7 +88,7 @@ def test_alembic_upgrade_downgrade_upgrade_roundtrip(tmp_path):
 def test_mysql_dialect_ddl_compiles_all_12_tables_and_uses_mediumtext():
     dialect = mysql.dialect()
     compiled_ddl: dict[str, str] = {}
-    assert len(Base.metadata.tables) == 12
+    assert len(Base.metadata.tables) == 20
 
     for table_name, table in Base.metadata.tables.items():
         ddl = str(CreateTable(table).compile(dialect=dialect))
@@ -97,6 +97,7 @@ def test_mysql_dialect_ddl_compiles_all_12_tables_and_uses_mediumtext():
 
     assert "MEDIUMTEXT" in compiled_ddl["profiles"].upper()
     assert "AUTO_INCREMENT" not in compiled_ddl["ai_settings"].upper()
+    assert "AUTO_INCREMENT" not in compiled_ddl["drive_governance_settings"].upper()
 
 
 def test_sqlite_enforces_foreign_keys_via_pragma():
